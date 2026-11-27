@@ -1,0 +1,33 @@
+{
+  "name": "demiguel-2009-optimal-versus-naive",
+  "version": "1.0.0",
+  "description": "DeMiguel, Garlappi & Uppal (2009) optimal versus naive diversification: a look-ahead-free rolling backtest of five estimators against 1/N, with confidence intervals, significance tests and the critical estimation window.",
+  "license": "MIT",
+  "author": "Berk Günberk",
+  "type": "module",
+  "private": false,
+  "engines": {
+    "node": ">=22.11.0"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "example:backtest": "tsx examples/backtest.ts",
+    "example:critical": "tsx examples/critical.ts",
+    "example:assets": "tsx examples/assets.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "22.20.0",
+    "eslint": "9.39.5",
+    "fast-check": "4.9.0",
+    "tsx": "4.23.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.65.0",
+    "vitest": "4.1.10"
+  }
+}
