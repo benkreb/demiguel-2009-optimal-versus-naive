@@ -1,50 +1,79 @@
-import { solve } from './linalg';
 import { cholesky, makeNormal, makeRandom } from './random';
 import type { Matrix, Universe, UniverseParams } from './types';
 
 /**
- * PRD 12 §3.1 — bilinen gercek μ ve Σ, ve ondan uretilen getiri serisi.
+ * PRD 12 §3.1 — bilinen gercek μ ve Σ. Kurulum makalenin §5.1'i (MacKinlay
+ * ve Pastor 2000'deki gibi), plan 12 D11:
  *
- * Her varligin yillik volatilitesi %15–35 araliginda, butun ciftler arasinda
- * ayni korelasyon. Beklenen getiri volatiliteyle orantili, tohumdan gelen
- * bir sapmayla: `μᵢ ∝ σᵢ (1 + 0,5 zᵢ)`, `zᵢ ∈ [−1, 1]`. Olcek, teget
- * portfoyun yillik Sharpe orani istenen degere esit olacak sekilde.
+ *   - Tek faktor (K = 1); faktor portfoyu N varliktan BIRI (varlik 0).
+ *     Yillik fazla getirisinin oynakligi %16; ortalamasi `sharpe × 0,16`
+ *     (makalede %8, yani Sharpe 0,5).
+ *   - Geri kalan N − 1 varlik `Rᵢ = βᵢ R_f + εᵢ`; α = 0.
+ *   - β'lar 0,5 ile 1,5 arasina esit yayilmis.
+ *   - εᵢ bagimsiz; yillik oynakliklar [0,5a; 1,5a] araligindan, a ortalama
+ *     idiyosenkratik volatilite (makalede a = 0,20, yani [0,10; 0,30]).
  *
- * Sapma olmasaydi teget portfoy her varliga ayni riski veren portfoy olurdu
- * ve 1/N'e cok yakin dururdu; karsilastirma bir sey olcmezdi.
+ * α = 0 oldugu icin teget portfoy faktorun kendisi; gercek teget Sharpe
+ * tam olarak faktorun Sharpe'i. 1/N faktoru β ortalamasiyla tasiyor ama
+ * idiyosenkratik gurultuyu de; N buyudukce gurultu azaliyor ve 1/N tegete
+ * yaklasiyor. Idiyosenkratik volatilite yukseldikce 1/N ile teget arasindaki
+ * fark aciliyor; makalenin dipnot 23'u optimizasyonun ancak orada (%75)
+ * 1/N'i gectigini soyluyor.
  *
- * EVREN N'DE IC ICE (plan 12 §2.4). Varlik i'nin volatilitesi ve sapmasi
- * i'ye bagli, N'ye degil; seri de her varligin kendi tohumlu akisindan. N
- * varlikli evren, daha buyuk evrenin ilk N varligi; Cholesky'nin onde gelen
- * blogu da ayni. Figur 3'te N degistikce yalnizca varlik sayisi degisiyor,
- * sans degil. Ilk surumde her N ayri bir evren ve seriydi ve 1/N'in kendi
- * Sharpe'i N'ye gore 0,08 ile 0,81 arasinda ziplayordu.
+ * Makale risksiz faizi de rastgele uretiyor (ortalama %2, oynaklik %2).
+ * Burada butun getiriler zaten risksiz faizin USTUNDEKI fazla getiri;
+ * stratejilerin hicbiri faizi kullanmiyor, uretilmedi.
+ *
+ * EVREN N'DE IC ICE (plan 12 §2.4). β'lar van der Corput dizisinden: her
+ * on ek [0,5; 1,5)'e esit yayiliyor ve varlik i'nin β'si N'ye bagli degil.
+ * Oynakliklar tohumlu akistan varlik sirasiyla. N varlikli evren, daha buyuk
+ * evrenin ilk N varligi; Figur 3'te N degistikce yalnizca varlik sayisi
+ * degisiyor.
  */
+const FACTOR_VOL = 0.16;
+
+/** van der Corput dizisinin i. elemani, [0, 1). */
+function vanDerCorput(i: number): number {
+  let x = 0;
+  let f = 0.5;
+  for (let k = i; k > 0; k = Math.floor(k / 2)) {
+    x += f * (k % 2);
+    f /= 2;
+  }
+  return x;
+}
+
 export function buildUniverse(params: UniverseParams): Universe {
-  const { assets, correlation, sharpe, seed } = params;
+  const { assets, idiosyncratic, sharpe, seed } = params;
   if (!Number.isInteger(assets) || assets < 2) {
     throw new Error(`buildUniverse: varlik sayisi en az 2 olmali (${String(assets)})`);
   }
-  if (correlation < 0 || correlation >= 1) {
-    throw new Error('buildUniverse: korelasyon [0, 1) araliginda olmali');
+  if (!(idiosyncratic > 0)) {
+    throw new Error('buildUniverse: idiyosenkratik volatilite pozitif olmali');
   }
   const random = makeRandom(seed);
-  const traits = Array.from({ length: assets }, () => ({ u: random(), v: random() }));
-  const vols = traits.map(({ u }) => (0.15 + 0.2 * u) / Math.sqrt(12));
-  const covariance = vols.map((si, i) =>
-    vols.map((sj, j) => (i === j ? 1 : correlation) * si * sj),
+  const idio = Array.from({ length: assets }, (_, i) => {
+    const u = random();
+    return i === 0 ? 0 : (idiosyncratic * (0.5 + u)) / Math.sqrt(12);
+  });
+  const betas = Array.from({ length: assets }, (_, i) => (i === 0 ? 1 : 0.5 + vanDerCorput(i)));
+  const factorVol = FACTOR_VOL / Math.sqrt(12);
+  const factorMean = (sharpe * FACTOR_VOL) / 12;
+  const covariance = betas.map((bi, i) =>
+    betas.map((bj, j) => bi * bj * factorVol * factorVol + (i === j ? (idio[i] ?? 0) ** 2 : 0)),
   );
-  const raw = vols.map((sigma, i) => sigma * (1 + 0.5 * (2 * (traits[i]?.v ?? 0.5) - 1)));
-  const solved = solve(covariance, raw);
-  if (solved === null) throw new Error('buildUniverse: Σ tekil');
-  const theta = Math.sqrt(raw.reduce((sum, value, i) => sum + value * (solved[i] ?? 0), 0));
-  const scale = sharpe / Math.sqrt(12) / theta;
-  const means = raw.map((value) => value * scale);
+  const means = betas.map((beta) => beta * factorMean);
 
   const n = assets;
   const ewMean = means.reduce((sum, value) => sum + value, 0) / n;
   let ewVariance = 0;
   for (const row of covariance) for (const value of row) ewVariance += value / (n * n);
+  let correlationSum = 0;
+  for (let i = 0; i < n; i += 1)
+    for (let j = i + 1; j < n; j += 1)
+      correlationSum +=
+        (covariance[i]?.[j] ?? 0) /
+        Math.sqrt((covariance[i]?.[i] ?? 1) * (covariance[j]?.[j] ?? 1));
 
   return {
     params,
@@ -52,6 +81,7 @@ export function buildUniverse(params: UniverseParams): Universe {
     covariance,
     tangencySharpe: sharpe / Math.sqrt(12),
     equalSharpe: ewMean / Math.sqrt(ewVariance),
+    averageCorrelation: correlationSum / ((n * (n - 1)) / 2),
   };
 }
 

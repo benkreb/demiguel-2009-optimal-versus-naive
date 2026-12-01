@@ -5,22 +5,25 @@ import type { Matrix, Strategy, StrategyId } from './types';
 /**
  * PRD 12 §3.1, §8 — her yontem ailesinden bir temsilci (PRD 00 karar 4):
  *
- *   ew   1/N                                  naif
- *   mv   ornek μ ve Σ ile teget portfoy        ornek tabanli
- *   min  ornek Σ ile en kucuk varyans          μ'yu hic tahmin etmeyen
- *   lw   Ledoit-Wolf Σ ile teget portfoy       shrinkage'li
- *   bs   Bayes-Stein μ ile teget portfoy       prior karisimli
+ *   ew   1/N                                  naif                  makale §1.1
+ *   mv   ornek μ ve Σ ile teget portfoy        ornek tabanli         §1.2
+ *   min  ornek Σ ile en kucuk varyans          moment kisitli        §1.4.1
+ *   lw   Ledoit-Wolf Σ ile teget portfoy       shrinkage'li          makalede YOK
+ *   bs   Bayes-Stein μ ve Σ ile teget portfoy  Bayesci               §1.3.2
  *
- * PRD "Black-Litterman benzeri bir prior karisimi" diyor. Makalenin o
- * ailedeki yontemi Bayes-Stein (Jorion 1986): ornek ortalamayi en kucuk
- * varyansli portfoyun ortalamasina dogru, verinin belirledigi bir oranla
- * cekiyor. Black-Litterman'in prior'u piyasa agirliklarina dayaniyor ve
- * uretilmis seride piyasa agirligi yok; makalenin kendi temsilcisi
- * kullanildi (plan 12 D3).
+ * PRD "Black-Litterman benzeri bir prior karisimi" diyor. Makalenin Bayesci
+ * ailesindeki yontemi Bayes-Stein (Jorion 1986); makalenin kendi temsilcisi
+ * alindi (plan 12 D3).
  *
- * Teget agirliklari makaledeki gibi GORELI: `Σ⁻¹μ / 1ᵀΣ⁻¹μ`. Sharpe orani
- * kaldiracla degismedigi icin bu, risksiz varlik + teget portfoyla ayni
- * Sharpe'i veriyor.
+ * Ledoit-Wolf makalenin on dort yontemi arasinda yok: makale (s. 1925),
+ * kisa satis kisitli ornek kovaryansin shrinkage tahmincileri kadar iyi
+ * oldugunu bulan Jagannathan ve Ma'ya (2003) dayanip kovaryans tahmincilerini
+ * ayrica sinamiyor. PRD istedigi icin burada; sayfa bunu soyluyor.
+ *
+ * Agirliklar makaledeki gibi GORELI, (1). denklem: `w = x / |1ᵀx|`. Mutlak
+ * deger, riskli varliklardaki toplam negatif ciktiginda pozisyonun YONUNU
+ * koruyor (plan 12 D10). Ilk surum isaretli toplama boluyordu; toplam
+ * negatifken butun pozisyonlari ters ceviriyordu.
  *
  * Her fonksiyon YALNIZCA pencereyi gorur (PRD §4.1).
  */
@@ -78,10 +81,11 @@ function rawCovariance(window: Matrix, mu: readonly number[]): number[][] {
   return s;
 }
 
+/** Makalenin (1). denklemi: `x / |1ᵀx|`. */
 function normalise(x: readonly number[] | null): number[] | null {
   if (x === null) return null;
-  const total = x.reduce((sum, value) => sum + value, 0);
-  if (!Number.isFinite(total) || Math.abs(total) < 1e-12) return null;
+  const total = Math.abs(x.reduce((sum, value) => sum + value, 0));
+  if (!Number.isFinite(total) || total < 1e-12) return null;
   return x.map((value) => value / total);
 }
 
@@ -111,11 +115,17 @@ export const shrunkMeanVariance: Strategy = (window) => {
 };
 
 /**
- * Bayes-Stein (Jorion 1986), makaledeki haliyle:
+ * Bayes-Stein (Jorion 1986), makalenin (4)–(5). denklemleri:
  *   μ_BS = (1 − φ) μ̂ + φ μ_min 1
  *   φ    = (N + 2) / ((N + 2) + M (μ̂ − μ_min 1)ᵀ Σ̃⁻¹ (μ̂ − μ_min 1))
- *   Σ̃    = (M − 1) / (M − N − 2) · Σ̂
+ *   Σ̃    = (1 / (M − N − 2)) Σₜ (Rₜ − μ̂)(Rₜ − μ̂)ᵀ
  * μ_min en kucuk varyansli portfoyun ornek ortalamasi.
+ *
+ * Makale Jorion'un kovaryanstaki tahmin hatasini da hesaba kattigini
+ * soyluyor (s. 1923). Jorion'un ongorusel kovaryansi, λ = (N + 2) / q ile
+ * (q yukaridaki karesel bicim, φ = λ / (λ + M)):
+ *   Σ_BS = Σ̃ (1 + 1/(M + λ)) + λ / (M (M + 1 + λ)) · 11ᵀ / (1ᵀ Σ̃⁻¹ 1)
+ * Ilk surum yalnizca μ'yu cekiyordu (plan 12 D12).
  */
 export const bayesStein: Strategy = (window) => {
   const m = window.length;
@@ -135,9 +145,15 @@ export const bayesStein: Strategy = (window) => {
   const solved = solve(adjusted, gap);
   if (solved === null) return null;
   const quad = gap.reduce((sum, value, i) => sum + value * (solved[i] ?? 0), 0);
-  const phi = (n + 2) / (n + 2 + m * quad);
+  if (!(quad > 0)) return null;
+  const lambda = (n + 2) / quad;
+  const phi = lambda / (lambda + m);
   const shrunk = mu.map((value) => (1 - phi) * value + phi * muMin);
-  return normalise(solve(adjusted, shrunk));
+  // gmvTotal = 1ᵀ Σ̃⁻¹ 1.
+  const scale = 1 + 1 / (m + lambda);
+  const rankOne = lambda / (m * (m + 1 + lambda) * gmvTotal);
+  const predictive = adjusted.map((row) => row.map((value) => value * scale + rankOne));
+  return normalise(solve(predictive, shrunk));
 };
 
 export const STRATEGIES: Record<StrategyId, Strategy> = {

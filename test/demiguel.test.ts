@@ -13,7 +13,9 @@ import {
   equalWeight,
   expectedCeqMeanVariance,
   lastOf,
+  meanVariance,
   monthlySharpe,
+  proposition1,
   runBacktest,
   sharpeEstimate,
 } from '../src/index';
@@ -26,11 +28,12 @@ import {
  *   3. Sharpe bilinen seride dogru.
  *   4. Guven araligi kapsama orani nominale yakin.
  *   5. Kritik pencere makalenin sayilariyla uyumlu; ifade Monte Carlo'yla ayni.
- *   6. Her stratejinin agirlik toplami 1.
+ *   6. Her stratejinin agirlik toplaminin mutlak degeri 1 (makalenin (1).
+ *      denklemi; PRD "toplam 1" diyor, plan 12 D10).
  */
 
 const universe = (assets: number, seed = 7) =>
-  buildUniverse({ assets, correlation: 0.3, sharpe: 0.6, seed });
+  buildUniverse({ assets, idiosyncratic: 0.2, sharpe: 0.5, seed });
 
 describe('§5 birincil — look-ahead yok', () => {
   it('k. donemden sonrasi degisince ilk k − M ornek disi getiri ayni (property)', () => {
@@ -158,11 +161,14 @@ describe('§5 ucuncu ve dorduncu — Sharpe ve guven araligi', () => {
 });
 
 describe('§5 besinci — kritik pencere', () => {
-  it('beklenen kesinlik esdegeri Monte Carlo ile ayni (%2 icinde)', () => {
-    const u = buildUniverse({ assets: 4, correlation: 0.3, sharpe: 0.8, seed: 1 });
+  it('beklenen kesinlik esdegeri Monte Carlo ile ayni (uc standart hata icinde)', () => {
+    // Sabit %2 tolerans istatistiksel degildi: Σ̂⁻¹'in kuyrugu kalin ve evren
+    // degisince sapma %2,6'ya cikti. Simdi Monte Carlo'nun kendi standart hatasi.
+    const u = buildUniverse({ assets: 4, idiosyncratic: 0.2, sharpe: 0.8, seed: 1 });
     const theta2 = u.tangencySharpe ** 2;
     const window = 30;
     let total = 0;
+    let squares = 0;
     const reps = 6000;
     for (let r = 0; r < reps; r += 1) {
       const x = drawReturns(u.means, u.covariance, window, 1000 + r);
@@ -183,18 +189,57 @@ describe('§5 besinci — kritik pencere', () => {
           acc + v * (u.covariance[i] ?? []).reduce((t, c, j) => t + c * (w[j] ?? 0), 0),
         0,
       );
-      total += wm - wsw / 2;
+      const utility = wm - wsw / 2;
+      total += utility;
+      squares += utility * utility;
     }
     const formula = expectedCeqMeanVariance(theta2, 4, window);
-    expect(Math.abs(total / reps / formula - 1)).toBeLessThan(0.02);
+    const mean = total / reps;
+    const se = Math.sqrt((squares / reps - mean * mean) / reps);
+    expect(Math.abs(mean - formula)).toBeLessThan(3 * se);
+    // Standart hata anlamli bir test birakacak kadar kucuk.
+    expect(se / Math.abs(formula)).toBeLessThan(0.03);
   });
 
-  it('makalenin sayilari: 25 varlikta 3.000 ayla kalibre edilince 50 varlikta ~6.000', () => {
-    const equal = 0.4 / Math.sqrt(12);
-    const tangency = 0.5148774831345239 / Math.sqrt(12);
-    expect(criticalWindow(tangency, equal, 25)).toBe(3000);
-    // Makale: "yaklasik 6.000 ay". Kalibrasyon yalnizca 25 varliktan; 50 bagimsiz kontrol.
-    expect(Math.abs(criticalWindow(tangency, equal, 50) / 6000 - 1)).toBeLessThan(0.02);
+  it('makalenin Figur 1 metnindeki sayilar (s. 1939–1941), aylik Sharpe', () => {
+    // Panel B, metindeki tek kesin sayilar: 270, 530, 1060 ay.
+    for (const [assets, months] of [
+      [25, 270],
+      [50, 530],
+      [100, 1060],
+    ] as const) {
+      expect(Math.abs(criticalWindow(0.4, 0.1, assets) / months - 1)).toBeLessThan(0.01);
+    }
+    // Obur paneller "en az" ya da "yaklasik".
+    expect(criticalWindow(0.4, 0.2, 25)).toBeGreaterThan(200);
+    expect(Math.abs(criticalWindow(0.4, 0.2, 50) / 600 - 1)).toBeLessThan(0.1);
+    expect(criticalWindow(0.4, 0.2, 100)).toBeGreaterThan(1200);
+    expect(Math.abs(criticalWindow(0.2, 0.1, 25) / 1000 - 1)).toBeLessThan(0.1);
+    expect(Math.abs(criticalWindow(0.2, 0.1, 50) / 2000 - 1)).toBeLessThan(0.1);
+    expect(criticalWindow(0.2, 0.05, 50)).toBeGreaterThan(1500);
+    // Panel E, ABD kalibrasyonu; ozetteki sayilar.
+    expect(criticalWindow(0.15, 0.12, 25)).toBeGreaterThan(3000);
+    expect(criticalWindow(0.15, 0.12, 50)).toBeGreaterThan(6000);
+    expect(criticalWindow(0.15, 0.08, 25)).toBeGreaterThan(1600);
+    expect(criticalWindow(0.15, 0.08, 50)).toBeGreaterThan(3200);
+  });
+
+  it('Onerme 1 ile fayda bicimi ayni kosul; μ kritik pencerenin cogunu tasiyor', () => {
+    for (const [assets, window] of [
+      [5, 40],
+      [25, 300],
+      [50, 2000],
+    ] as const) {
+      const theta2 = 0.15 ** 2;
+      const equal2 = 0.12 ** 2;
+      const viaUtility = 2 * (expectedCeqMeanVariance(theta2, assets, window) - equal2 / 2);
+      expect(proposition1(theta2, equal2, assets, window)).toBeCloseTo(viaUtility, 12);
+    }
+    // Makale s. 1939: "a large part of the effect of estimation error is
+    // attributable to estimation of the mean".
+    const both = criticalWindow(0.15, 0.12, 25);
+    expect(criticalWindow(0.15, 0.12, 25, 'mean') / both).toBeGreaterThan(0.9);
+    expect(criticalWindow(0.15, 0.12, 25, 'covariance') / both).toBeLessThan(0.1);
   });
 
   it('1/N tegetle ayni Sharpe’i tasiyorsa hicbir pencere yetmiyor', () => {
@@ -203,7 +248,7 @@ describe('§5 besinci — kritik pencere', () => {
 });
 
 describe('§5 altinci — agirlik toplami ve evren', () => {
-  it('her stratejinin agirliklari toplami 1 (property)', () => {
+  it('her stratejinin agirlik toplaminin mutlak degeri 1 (property)', () => {
     fc.assert(
       fc.property(
         fc.integer({ min: 2, max: 10 }),
@@ -214,12 +259,27 @@ describe('§5 altinci — agirlik toplami ve evren', () => {
           for (const id of STRATEGY_IDS) {
             const w = STRATEGIES[id](window);
             if (w === null) continue;
-            expect(w.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
+            expect(Math.abs(w.reduce((a, b) => a + b, 0))).toBeCloseTo(1, 9);
           }
         },
       ),
       { numRuns: 60 },
     );
+  });
+
+  it('toplam negatifken pozisyonlarin yonu korunuyor (makalenin (1). denklemi)', () => {
+    // Iki ilisiksiz varlik, ornek ortalamalari negatif: Σ̂⁻¹μ̂'nin iki bileseni de
+    // negatif. Isaretli toplama bolmek ikisini pozitife cevirirdi.
+    const window = [
+      [-0.02, -0.01],
+      [-0.04, -0.03],
+      [0, -0.02],
+      [-0.02, 0],
+    ];
+    const w = meanVariance(window) ?? [];
+    expect(w[0]).toBeLessThan(0);
+    expect(w[1]).toBeLessThan(0);
+    expect(w.reduce((a, b) => a + b, 0)).toBeCloseTo(-1, 12);
   });
 
   it('Bayes-Stein: pencere uzadikca ornek ortalamaya yaklasiyor', () => {
@@ -237,14 +297,37 @@ describe('§5 altinci — agirlik toplami ve evren', () => {
     expect(gap(bsLong, sample)).toBeLessThan(shortGap / 5);
   });
 
-  it('evren: teget Sharpe istenen deger; N’de ic ice', () => {
-    const small = buildUniverse({ assets: 4, correlation: 0.2, sharpe: 0.7, seed: 3 });
-    const large = buildUniverse({ assets: 9, correlation: 0.2, sharpe: 0.7, seed: 3 });
-    const x = solve(small.covariance, small.means) ?? [];
-    expect(
-      Math.sqrt(x.reduce((s, v, i) => s + v * (small.means[i] ?? 0), 0)) * Math.sqrt(12),
-    ).toBeCloseTo(0.7, 12);
+  it('evren makalenin §5.1i: faktor varlik 0, β 0,5–1,5, idiyosenkratik 0,10–0,30', () => {
+    const u = buildUniverse({ assets: 40, idiosyncratic: 0.2, sharpe: 0.5, seed: 3 });
+    const annual = Math.sqrt(12);
+    const factorVar = (u.covariance[0]?.[0] ?? 0) * 12;
+    expect(Math.sqrt(factorVar)).toBeCloseTo(0.16, 12);
+    expect((u.means[0] ?? 0) * 12).toBeCloseTo(0.08, 12);
+    for (let i = 1; i < 40; i += 1) {
+      const beta = (u.covariance[0]?.[i] ?? 0) / (u.covariance[0]?.[0] ?? 1);
+      expect(beta).toBeGreaterThanOrEqual(0.5);
+      expect(beta).toBeLessThan(1.5);
+      // α = 0: beklenen getiri β ile orantili.
+      expect(u.means[i]).toBeCloseTo(beta * (u.means[0] ?? 0), 14);
+      const idio = Math.sqrt(((u.covariance[i]?.[i] ?? 0) - beta * beta * (u.covariance[0]?.[0] ?? 0)) * 12);
+      expect(idio).toBeGreaterThanOrEqual(0.1 - 1e-12);
+      expect(idio).toBeLessThanOrEqual(0.3 + 1e-12);
+    }
+    // α = 0 oldugu icin teget portfoy faktorun kendisi.
+    const x = solve(u.covariance, u.means) ?? [];
+    expect(Math.sqrt(x.reduce((s, v, i) => s + v * (u.means[i] ?? 0), 0)) * annual).toBeCloseTo(
+      0.5,
+      10,
+    );
+    expect(u.tangencySharpe * annual).toBeCloseTo(0.5, 12);
+    expect(u.equalSharpe).toBeLessThan(u.tangencySharpe);
+  });
+
+  it('evren N’de ic ice', () => {
+    const small = buildUniverse({ assets: 4, idiosyncratic: 0.3, sharpe: 0.7, seed: 3 });
+    const large = buildUniverse({ assets: 9, idiosyncratic: 0.3, sharpe: 0.7, seed: 3 });
     for (let i = 0; i < 4; i += 1) {
+      expect(large.means[i]).toBe(small.means[i]);
       for (let j = 0; j < 4; j += 1)
         expect(large.covariance[i]?.[j]).toBe(small.covariance[i]?.[j]);
     }

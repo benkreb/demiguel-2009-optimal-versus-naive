@@ -13,8 +13,9 @@ import type { StrategyId, StrategyResult } from './types';
 
 export interface ExperimentParams {
   assets: number;
-  correlation: number;
-  /** Teget portfoyun gercek yillik Sharpe orani. */
+  /** Ortalama yillik idiyosenkratik volatilite (makalede 0,20). */
+  idiosyncratic: number;
+  /** Faktorun, dolayisiyla teget portfoyun gercek yillik Sharpe orani. */
   sharpe: number;
   /** Tahmin penceresi M, ay. */
   window: number;
@@ -40,6 +41,8 @@ export interface ExperimentResult {
   /** Gercek evrende teget ve 1/N portfoylerinin yillik Sharpe oranlari. */
   trueTangency: number;
   trueEqual: number;
+  /** Evrendeki varlik ciftlerinin ortalama korelasyonu. */
+  averageCorrelation: number;
   completed: number;
   total: number;
 }
@@ -72,7 +75,7 @@ export function summarise(results: readonly StrategyResult[]): Summary[] {
 export function* runExperiment(params: ExperimentParams): Generator<ExperimentResult> {
   const universe = buildUniverse({
     assets: params.assets,
-    correlation: params.correlation,
+    idiosyncratic: params.idiosyncratic,
     sharpe: params.sharpe,
     seed: params.seed,
   });
@@ -83,6 +86,7 @@ export function* runExperiment(params: ExperimentParams): Generator<ExperimentRe
       summaries: summarise(step.results),
       trueTangency: universe.tangencySharpe * annual,
       trueEqual: universe.equalSharpe * annual,
+      averageCorrelation: universe.averageCorrelation,
       completed: step.completed,
       total: step.total,
     };

@@ -17,7 +17,13 @@ export {
 } from './strategies';
 export { lastOf, runBacktest, type BacktestProgress } from './backtest';
 export { compareSharpe, monthlySharpe, normalCdf, sharpeEstimate } from './metrics';
-export { ceqEqualWeight, criticalWindow, expectedCeqMeanVariance } from './critical';
+export {
+  ceqEqualWeight,
+  criticalWindow,
+  expectedCeqMeanVariance,
+  proposition1,
+  type Estimated,
+} from './critical';
 export {
   runAssetSweep,
   runExperiment,
